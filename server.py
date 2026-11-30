@@ -30,14 +30,20 @@ def load_config():
         return {}
 
 
-def get_downloads():
-    """Pasta de downloads escolhida pelo editor (config.json) ou o padrão."""
-    p = load_config().get("downloads")
+def cfg_key(kind):
+    return "downloads_sfx" if kind == "sfx" else "downloads"
+
+
+def get_downloads(kind="music"):
+    """Pasta de downloads escolhida pelo editor (config.json) ou o padrão.
+    Trilhas: chave "downloads". SFX: chave "downloads_sfx"; sem ela, usa a mesma pasta das trilhas."""
+    cfg = load_config()
+    p = cfg.get(cfg_key(kind)) or (cfg.get("downloads") if kind == "sfx" else None)
     return Path(p) if p else DEFAULT_DOWNLOADS
 
 
-def ensure_downloads():
-    d = get_downloads()
+def ensure_downloads(kind="music"):
+    d = get_downloads(kind)
     try:
         (d / "trechos").mkdir(parents=True, exist_ok=True)
     except OSError as e:
@@ -48,7 +54,8 @@ def ensure_downloads():
 
 def load_index():
     idx = {}
-    for p in (get_downloads() / "index.json", DEFAULT_DOWNLOADS / "index.json", INDEX_PATH):  # o global vence
+    for p in (get_downloads("music") / "index.json", get_downloads("sfx") / "index.json",
+              DEFAULT_DOWNLOADS / "index.json", INDEX_PATH):  # o global vence
         try:
             idx.update(json.loads(p.read_text()))
         except (OSError, ValueError):
@@ -372,7 +379,7 @@ def download_licensed(song_id, kind, title):
         key = f"{kind}:{song_id}"
         if key in idx and Path(idx[key]).exists():
             return Path(idx[key]), True
-        folder = ensure_downloads()
+        folder = ensure_downloads(kind)
         ensure_prefix()
         prompt = (
             f"Chame a ferramenta {T_DL} (conector Artlist, não Envato) com songId '{song_id}', kind '{kind}' e "
@@ -401,9 +408,9 @@ def download_licensed(song_id, kind, title):
         return dest, False
 
 
-def cut_segment(src, t_in, t_out, title):
+def cut_segment(src, t_in, t_out, title, kind="music"):
     tag = f"[{int(t_in // 60)}m{t_in % 60:04.1f}s-{int(t_out // 60)}m{t_out % 60:04.1f}s]"
-    dest = ensure_downloads() / "trechos" / f"{safe_name(title)} {tag}.wav"
+    dest = ensure_downloads(kind) / "trechos" / f"{safe_name(title)} {tag}.wav"
     src = Path(src)
     w = parse_wav(str(src))
     conv = None
@@ -534,7 +541,7 @@ def api_import(body):
     path = src
     if t_in is not None and t_out is not None and t_out - t_in > 0.05:
         t_in, t_out = max(0.0, float(t_in)), min(float(t_out), real)
-        path = cut_segment(src, t_in, t_out, title)
+        path = cut_segment(src, t_in, t_out, title, kind)
     msg = resolve_import(path, target == "timeline", track)
     return {"ok": True, "message": msg, "path": str(path), "reusedDownload": reused, "warning": warn}
 
@@ -597,21 +604,33 @@ def api_doctor():
                 checks.append(f.result())
             except Exception as e:
                 checks.append(dict(id="erro", ok=False, label="Verificação", detail=str(e), fix=""))
-    return {"checks": checks, "ok": all(c["ok"] for c in checks), "downloads": str(get_downloads())}
+    return {"checks": checks, "ok": all(c["ok"] for c in checks), "downloads": str(get_downloads("music")), "downloadsSfx": str(get_downloads("sfx"))}
 
 
 # ───────────────────────── Configuração (pasta de downloads) ─────────────────────────
+def _kind_of(body):
+    return "sfx" if body.get("kind") == "sfx" else "music"
+
+
 def api_get_config():
-    d = get_downloads()
-    return {"downloads": str(d), "default": str(DEFAULT_DOWNLOADS), "isDefault": d == DEFAULT_DOWNLOADS,
-            "exists": d.is_dir()}
+    out = {}
+    cfg = load_config()
+    for k in ("music", "sfx"):
+        d = get_downloads(k)
+        own = bool(cfg.get(cfg_key(k)))
+        out[k] = {"path": str(d), "exists": d.is_dir(), "custom": own,
+                  "sameAsMusic": k == "sfx" and not own}
+    out["default"] = str(DEFAULT_DOWNLOADS)
+    return out
 
 
 def api_set_config(body):
-    raw = str(body.get("downloads") or "").strip()
-    if not raw:  # vazio = volta ao padrão
-        cfg = load_config()
-        cfg.pop("downloads", None)
+    kind = _kind_of(body)
+    key = cfg_key(kind)
+    raw = str(body.get("path") or "").strip()
+    cfg = load_config()
+    if not raw:  # vazio = volta ao padrão (SFX: volta a usar a pasta das trilhas)
+        cfg.pop(key, None)
         CONFIG_PATH.write_text(json.dumps(cfg, indent=1))
         return api_get_config()
     p = Path(raw).expanduser()
@@ -629,20 +648,21 @@ def api_set_config(body):
         probe.unlink()
     except OSError as e:
         raise ValueError(f"Não consigo gravar nessa pasta: {e.strerror or e}")
-    cfg = load_config()
-    cfg["downloads"] = str(p)
+    cfg[key] = str(p)
     CONFIG_PATH.write_text(json.dumps(cfg, indent=1))
     return api_get_config()
 
 
-def api_choose_folder(_body):
+def api_choose_folder(body):
     """Abre o seletor de pastas nativo do macOS (o servidor roda no Mac do próprio editor)."""
-    start = get_downloads()
+    kind = _kind_of(body)
+    start = get_downloads(kind)
     start = start if start.is_dir() else Path.home()
     start = str(start).replace("\\", "\\\\").replace('"', '\\"')  # vai dentro de uma string do AppleScript
+    what = "dos SFX" if kind == "sfx" else "das trilhas"
     script = [
         'tell application "System Events"', "activate",
-        f'set f to choose folder with prompt "Pasta para salvar os downloads do Artlist" default location (POSIX file "{start}")',
+        f'set f to choose folder with prompt "Pasta para salvar os downloads {what} do Artlist" default location (POSIX file "{start}")',
         "POSIX path of f", "end tell",
     ]
     cmd = ["osascript"] + [x for line in script for x in ("-e", line)]
@@ -654,8 +674,8 @@ def api_choose_folder(_body):
     return {"path": p.stdout.strip().rstrip("/")}
 
 
-def api_reveal_downloads(_body):
-    d = ensure_downloads()
+def api_reveal_downloads(body):
+    d = ensure_downloads(_kind_of(body))
     subprocess.run(["open", str(d)], check=False)
     return {"ok": True}
 
@@ -778,7 +798,7 @@ class H(BaseHTTPRequestHandler):
 
 if __name__ == "__main__":
     srv = ThreadingHTTPServer(("127.0.0.1", PORT), H)
-    print(f"Busca Busca Trilhas e SFX em http://127.0.0.1:{PORT}  (downloads em {get_downloads()})")
+    print(f"Busca Busca Trilhas e SFX em http://127.0.0.1:{PORT}  (trilhas em {get_downloads("music")}, SFX em {get_downloads("sfx")})")
     try:
         srv.serve_forever()
     except KeyboardInterrupt:

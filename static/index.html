@@ -76,7 +76,9 @@ canvas{width:100%;height:64px;display:block;cursor:crosshair;border-radius:6px;b
 .status{font-size:12.5px;min-height:18px;grid-column:1/-1}
 .status.ok{color:var(--ok)} .status.bad{color:var(--err)}
 .empty{color:var(--muted);text-align:center;padding:40px 0}
-.dlrow{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:12px;padding-top:12px;border-top:1px solid var(--line);font-size:12.5px}
+.dlbox{margin-top:12px;padding-top:6px;border-top:1px solid var(--line)}
+.dlrow{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:6px;font-size:12.5px}
+.dlk{min-width:68px}
 .dlrow code{background:var(--panel2);border:1px solid var(--line);border-radius:6px;padding:3px 8px;overflow-wrap:anywhere;user-select:text}
 .dhead{display:flex;align-items:center;gap:10px;justify-content:space-between}
 #dlist{list-style:none;margin:10px 0 0;padding:0;display:flex;flex-direction:column;gap:8px}
@@ -128,12 +130,11 @@ kbd{background:var(--panel2);border:1px solid var(--line);border-radius:4px;padd
       <label>BPM <input type="number" id="bpmMin" placeholder="mín"> – <input type="number" id="bpmMax" placeholder="máx"></label>
       <label>Duração (s) <input type="number" id="durMin" placeholder="mín"> – <input type="number" id="durMax" placeholder="máx"></label>
     </div>
-    <div class="dlrow">
-      <span class="meta">📁 Downloads:</span> <code id="dlpath">…</code>
-      <button class="ghost" id="dlChange">Alterar pasta…</button>
-      <button class="ghost" id="dlOpen">Abrir</button>
-      <button class="ghost" id="dlReset" hidden>Padrão</button>
-      <span id="dlmsg" class="meta"></span>
+    <div class="dlbox" id="dlbox">
+      <div class="dlrow" data-k="music"><span class="meta dlk">📁 Trilhas:</span> <code class="dlpath">…</code>
+        <button class="ghost dlChange">Alterar pasta…</button><button class="ghost dlOpen">Abrir</button><button class="ghost dlReset" hidden>Padrão</button><span class="meta dlmsg"></span></div>
+      <div class="dlrow" data-k="sfx"><span class="meta dlk">🔊 SFX:</span> <code class="dlpath">…</code>
+        <button class="ghost dlChange">Alterar pasta…</button><button class="ghost dlOpen">Abrir</button><button class="ghost dlReset" hidden>Usar a das trilhas</button><span class="meta dlmsg"></span></div>
     </div>
   </section>
 
@@ -390,25 +391,36 @@ async function doImport(r, target) {
   btns.forEach(b => b.disabled = false);
 }
 
-/* ── Pasta de downloads ── */
+/* ── Pastas de downloads (trilhas e SFX separadas) ── */
+const dlRow = k => document.querySelector('.dlrow[data-k="' + k + '"]');
+function dlNote(k, msg, bad) { const m = dlRow(k).querySelector(".dlmsg"); m.textContent = msg; m.className = "meta dlmsg" + (bad ? " err" : ""); }
 function showCfg(c) {
-  $("#dlpath").textContent = c.downloads; $("#dlpath").title = c.downloads;
-  $("#dlReset").hidden = c.isDefault;
-  $("#dlmsg").textContent = c.exists ? "" : "(a pasta será criada no primeiro download)";
+  for (const k of ["music", "sfx"]) {
+    const r = dlRow(k), d = c[k];
+    const code = r.querySelector(".dlpath");
+    code.textContent = d.path; code.title = d.path;
+    r.querySelector(".dlReset").hidden = k === "sfx" ? !d.custom : !d.custom;
+    r.querySelector(".dlmsg").textContent = d.sameAsMusic ? "(a mesma das trilhas)" : d.exists ? "" : "(a pasta será criada no primeiro download)";
+  }
 }
-async function loadCfg() { try { showCfg(await api("/api/config")); } catch (e) { $("#dlmsg").textContent = e.message; } }
-function dlNote(msg, bad) { const m = $("#dlmsg"); m.textContent = msg; m.className = "meta" + (bad ? " err" : ""); }
-$("#dlChange").onclick = async () => {
-  const b = $("#dlChange"); b.disabled = true; dlNote("Escolha a pasta na janela do macOS…");
-  try {
-    const r = await api("/api/choose-folder", {});
-    if (r.cancelled) { dlNote(""); }
-    else { showCfg(await api("/api/config", {downloads: r.path})); dlNote("✓ Salvo. Os próximos downloads vão para essa pasta."); }
-  } catch (e) { dlNote(e.message, true); }
-  b.disabled = false;
-};
-$("#dlReset").onclick = async () => { try { showCfg(await api("/api/config", {downloads: ""})); dlNote("Voltou para a pasta padrão."); } catch (e) { dlNote(e.message, true); } };
-$("#dlOpen").onclick = async () => { try { await api("/api/reveal-downloads", {}); } catch (e) { dlNote(e.message, true); } };
+async function loadCfg() { try { showCfg(await api("/api/config")); } catch (e) { dlNote("music", e.message, true); } }
+document.querySelectorAll(".dlrow").forEach(r => {
+  const k = r.dataset.k, label = k === "sfx" ? "dos SFX" : "das trilhas";
+  r.querySelector(".dlChange").onclick = async ev => {
+    const b = ev.currentTarget; b.disabled = true; dlNote(k, "Escolha a pasta na janela do macOS…");
+    try {
+      const x = await api("/api/choose-folder", {kind: k});
+      if (x.cancelled) dlNote(k, "");
+      else { showCfg(await api("/api/config", {kind: k, path: x.path})); dlNote(k, "✓ Salvo. Os próximos downloads " + label + " vão para essa pasta."); }
+    } catch (e) { dlNote(k, e.message, true); }
+    b.disabled = false;
+  };
+  r.querySelector(".dlReset").onclick = async () => {
+    try { showCfg(await api("/api/config", {kind: k, path: ""})); dlNote(k, k === "sfx" ? "SFX voltaram para a pasta das trilhas." : "Voltou para a pasta padrão."); }
+    catch (e) { dlNote(k, e.message, true); }
+  };
+  r.querySelector(".dlOpen").onclick = async () => { try { await api("/api/reveal-downloads", {kind: k}); } catch (e) { dlNote(k, e.message, true); } };
+});
 
 /* ── Diagnóstico de configuração ── */
 async function runDoctor() {

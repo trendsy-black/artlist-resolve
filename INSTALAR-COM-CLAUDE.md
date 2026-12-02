@@ -10,7 +10,7 @@ Se o usuário escreveu "atualizar" (ou algo parecido) junto com o arquivo, pule 
 Um painel dentro do DaVinci Resolve Studio para buscar músicas e SFX do catálogo do Artlist (por descrição, referência
 ou mood), ouvir com waveform, marcar um trecho (In/Out) e importar no Media Pool ou inserir direto na timeline, no
 playhead. Usa o conector Artlist do Claude da própria conta do usuário: o plano, o limite de downloads e a licença do
-Artlist são dele. Código: https://github.com/dynyamaguti/artlist-resolve
+Artlist são dele. Código: https://github.com/trendsy-black/artlist-resolve
 
 ## Regras (valem o tempo todo)
 - **Nunca peça, leia nem digite senhas.** A senha de administrador é digitada pelo usuário numa janela do macOS. Não use `sudo` no Bash.
@@ -23,7 +23,7 @@ Artlist são dele. Código: https://github.com/dynyamaguti/artlist-resolve
 
 **1. Pré-requisitos.** Confirme: macOS; DaVinci Resolve instalado (`ls "/Applications/DaVinci Resolve"`); Python 3 (`python3 --version`). Se for a versão gratuita do Resolve (sem "Studio"), avise que o painel exige o **Resolve Studio** (a versão gratuita não aceita scripts externos) e pergunte se quer continuar.
 
-**2. Baixar o app.** Rode `git clone https://github.com/dynyamaguti/artlist-resolve.git ~/ArtlistResolve` (se a pasta já existir, `git -C ~/ArtlistResolve pull`). O repositório é público. Se o `git` pedir para instalar as Command Line Tools, deixe o usuário concluir a janela da Apple e tente de novo.
+**2. Baixar o app.** Rode `git clone https://github.com/trendsy-black/artlist-resolve.git ~/ArtlistResolve` (se a pasta já existir, `git -C ~/ArtlistResolve pull`). O repositório é público. Se o `git` pedir para instalar as Command Line Tools, deixe o usuário concluir a janela da Apple e tente de novo.
 
 **3. Instalar.** Rode `cd ~/ArtlistResolve && zsh ./instalar.command --sim`.
 Avise o usuário antes: **uma janela do macOS vai pedir a senha de administrador** para instalar o painel no Resolve, e ele mesmo a digita. Se ele cancelar ou não for administrador, rode de novo com `zsh ./instalar.command --sim --sem-painel` (o app funcionará pelo menu *Workspace → Scripts → Busca Busca Trilhas e SFX*, sem o painel flutuante).

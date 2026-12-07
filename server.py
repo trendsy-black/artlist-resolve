@@ -7,7 +7,7 @@
 
 Uso:  python3 server.py   →  http://127.0.0.1:8765
 """
-import glob, hashlib, json, os, re, shutil, struct, subprocess, sys, threading, urllib.parse, urllib.request
+import glob, hashlib, json, os, re, shutil, struct, subprocess, sys, threading, time, urllib.parse, urllib.request, uuid
 from concurrent.futures import ThreadPoolExecutor
 from array import array
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -211,6 +211,47 @@ def extract_tracks(tool_name, text):
     return out
 
 
+# ───────────────────────── Versão sem voz ─────────────────────────
+# O Artlist publica a versão sem voz como OUTRA faixa do mesmo artista ("Título - Instrumental version",
+# "Título - No Lead Vocals"); a busca e o get_track não trazem um vínculo entre elas, então procuramos pelo nome.
+VARIANT_RE = re.compile(r"\s*[-–—(\[]\s*(instrumental(?: version)?|no (?:lead |backing )?vocals?|without vocals?)\s*[)\]]?\s*$", re.I)
+VARIANT_ORDER = ("instrumental", "no lead", "no backing", "no vocal", "without")
+
+
+def _norm(t):
+    return re.sub(r"[^\w]+", " ", t.casefold()).strip()
+
+
+def api_instrumental(body):
+    title = re.sub(r"[<>]", "", str(body.get("title") or "")).strip()[:120]
+    artist = re.sub(r"[<>]", "", str(body.get("artist") or "")).strip()[:80]
+    sid = str(body.get("songId") or "")
+    if not title:
+        raise ValueError("faixa sem título")
+    if VARIANT_RE.search(title):
+        return {"tracks": [], "message": "Essa faixa já é uma versão sem voz."}
+    ensure_prefix()
+    prompt = (
+        f"Use SOMENTE a ferramenta {T_MUSIC} (conector Artlist, nunca Envato). Faça exatamente 2 buscas, ambas com perPage 12: "
+        f"(1) query \"{title} {artist}\" com vocals=INSTRUMENTAL; (2) query \"{title} instrumental\" sem filtro de vocals. "
+        "Depois responda apenas 'ok'."
+    )
+    results, _ = run_claude(prompt, [T_MUSIC], timeout=120)
+    base, found, seen = _norm(title), [], {sid}
+    for n, t in results:
+        for tr in extract_tracks(n, t):
+            m = VARIANT_RE.search(tr["title"])
+            if not m or tr["songId"] in seen:
+                continue
+            if _norm(tr["title"][: m.start()]) != base or _norm(tr["artist"]) != _norm(artist):
+                continue
+            seen.add(tr["songId"])
+            found.append(tr)
+    rank = lambda tr: next((i for i, k in enumerate(VARIANT_ORDER) if k in tr["title"].casefold()), 99)
+    found.sort(key=rank)
+    return {"tracks": found, "message": "" if found else "Não achei versão sem voz dessa faixa no Artlist."}
+
+
 def api_search(body):
     ensure_prefix()
     kind = "sfx" if body.get("kind") == "sfx" else "music"
@@ -293,20 +334,71 @@ def check_host(url):
         raise ValueError("host não permitido")
 
 
+_key_locks, _key_locks_guard = {}, threading.Lock()
+
+
+def key_lock(key):
+    """Um lock por faixa: o navegador pede o áudio e os picos da mesma faixa ao mesmo tempo, e sem isso
+    os dois baixavam/convertiam nos mesmos arquivos temporários e um estragava o outro (waveform em branco)."""
+    with _key_locks_guard:
+        return _key_locks.setdefault(key, threading.Lock())
+
+
+_gate_lock, _gate_next = threading.Lock(), [0.0]
+
+
+def preview_gate(spacing=0.8):
+    """Espaça o início dos downloads de prévia (o limitador do Artlist barra rajadas, mesmo sem simultaneidade)."""
+    with _gate_lock:
+        now = time.monotonic()
+        wait = max(0.0, _gate_next[0] - now)
+        _gate_next[0] = now + wait + spacing
+    if wait:
+        time.sleep(wait)
+
+
 def cached_audio(url):
     check_host(url)
     key = hashlib.sha1(url.encode()).hexdigest()
     path = CACHE / f"{key}.m4a"
-    if not path.exists():
-        raw = CACHE / f"{key}.aac"
-        req = urllib.request.Request(url, headers={"User-Agent": "artlist-resolve/1.0"})
-        with urllib.request.urlopen(req, timeout=60) as r, open(raw, "wb") as fh:
-            shutil.copyfileobj(r, fh)
-        # ADTS cru não tem duração exata no navegador (estima errado); o M4A tem, e mantém cursor e waveform alinhados.
-        tmp = CACHE / f"{key}.tmp.m4a"
-        subprocess.run(["afconvert", "-f", "m4af", "-d", "aac", "-b", "256000", str(raw), str(tmp)], check=True)
-        tmp.rename(path)
-        raw.unlink(missing_ok=True)
+    if path.exists() and path.stat().st_size > 0:
+        return path
+    with key_lock(key):
+        if path.exists() and path.stat().st_size > 0:  # outro pedido terminou enquanto esperávamos
+            return path
+        uid = uuid.uuid4().hex[:8]
+        raw, tmp = CACHE / f"{key}.{uid}.aac", CACHE / f"{key}.{uid}.tmp.m4a"
+        try:
+            last = None
+            for attempt in range(6):  # a Cloudflare do Artlist responde 429 ("Just a moment…") se vier pedido demais
+                try:
+                    preview_gate()
+                    req = urllib.request.Request(url, headers={"User-Agent": "artlist-resolve/1.0"})
+                    with urllib.request.urlopen(req, timeout=60) as r, open(raw, "wb") as fh:
+                        shutil.copyfileobj(r, fh)
+                    if raw.stat().st_size == 0:
+                        raise RuntimeError("prévia vazia")
+                    break
+                except urllib.error.HTTPError as e:
+                    last = f"HTTP {e.code}"
+                    if e.code not in (429, 500, 502, 503, 504):
+                        raise RuntimeError(f"Não consegui baixar a prévia ({last}).")
+                    try:
+                        wait = float(e.headers.get("Retry-After") or 0)
+                    except ValueError:
+                        wait = 0
+                    time.sleep(min(15, wait or 1.5 * 2 ** attempt))
+                except Exception as e:
+                    last = e
+                    time.sleep(1 + attempt)
+            else:
+                raise RuntimeError(f"Não consegui baixar a prévia ({last}). Tente de novo em instantes.")
+            # ADTS cru não tem duração exata no navegador (estima errado); o M4A tem, e mantém cursor e waveform alinhados.
+            subprocess.run(["afconvert", "-f", "m4af", "-d", "aac", "-b", "256000", str(raw), str(tmp)], check=True)
+            tmp.rename(path)
+        finally:
+            raw.unlink(missing_ok=True)
+            tmp.unlink(missing_ok=True)
     return path
 
 
@@ -349,22 +441,37 @@ def audio_duration(path):
 def api_peaks(url, n=900):
     path = cached_audio(url)
     pk = path.with_suffix(".peaks3.json")  # v3: afconvert em vez de ffmpeg
-    if pk.exists():
+    try:
         return json.loads(pk.read_text())
-    tmp = CACHE / (path.stem + ".pk.wav")
-    with peaks_sem:
-        subprocess.run(["afconvert", "-f", "WAVE", "-d", "LEI16@4000", "-c", "1", str(path), str(tmp)], check=True)
-    w = parse_wav(str(tmp))
-    raw = tmp.read_bytes()[w["off"]: w["off"] + w["len"]]
-    tmp.unlink(missing_ok=True)
-    a = array("h")
-    a.frombytes(raw[: len(raw) // 2 * 2])
-    step = max(1, len(a) // n)
-    peaks = [max(abs(min(a[i:i + step])), abs(max(a[i:i + step]))) / 32768 for i in range(0, len(a) - step + 1, step)]
-    top = max(peaks) or 1
-    data = {"peaks": [round(p / top, 3) for p in peaks], "duration": audio_duration(path) or len(a) / 4000}
-    pk.write_text(json.dumps(data))
-    return data
+    except (OSError, ValueError):
+        pass
+    with key_lock(path.stem + ":pk"):
+        try:
+            return json.loads(pk.read_text())
+        except (OSError, ValueError):
+            pass
+        tmp = CACHE / f"{path.stem}.{uuid.uuid4().hex[:8]}.pk.wav"
+        try:
+            with peaks_sem:
+                subprocess.run(["afconvert", "-f", "WAVE", "-d", "LEI16@4000", "-c", "1", str(path), str(tmp)], check=True)
+            w = parse_wav(str(tmp))
+            if not w:
+                raise RuntimeError("não consegui ler o áudio da prévia")
+            raw = tmp.read_bytes()[w["off"]: w["off"] + w["len"]]
+        finally:
+            tmp.unlink(missing_ok=True)
+        a = array("h")
+        a.frombytes(raw[: len(raw) // 2 * 2])
+        if len(a) < 2:
+            raise RuntimeError("prévia sem áudio")
+        step = max(1, len(a) // n)
+        peaks = [max(abs(min(a[i:i + step])), abs(max(a[i:i + step]))) / 32768 for i in range(0, len(a) - step + 1, step)]
+        top = max(peaks) or 1
+        data = {"peaks": [round(p / top, 3) for p in peaks], "duration": audio_duration(path) or len(a) / 4000}
+        part = pk.with_suffix(".part")
+        part.write_text(json.dumps(data))
+        part.rename(pk)
+        return data
 
 
 # ───────────────────────── Download + corte ─────────────────────────
@@ -787,7 +894,7 @@ class H(BaseHTTPRequestHandler):
         try:
             body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))) or b"{}")
             fn = {"/api/search": api_search, "/api/suggest": api_suggest, "/api/import": api_import,
-                  "/api/config": api_set_config, "/api/choose-folder": api_choose_folder,
+                  "/api/config": api_set_config, "/api/instrumental": api_instrumental, "/api/choose-folder": api_choose_folder,
                   "/api/reveal-downloads": api_reveal_downloads}.get(self.path)
             if not fn:
                 return self._json({"error": "not found"}, 404)

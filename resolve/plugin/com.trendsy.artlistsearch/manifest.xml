@@ -3,7 +3,7 @@
     <Plugin>
         <Id>com.trendsy.artlistsearch</Id>
         <Name>Busca Busca Trilhas e SFX</Name>
-        <Version>1.0</Version>
+        <Version>1.1</Version>
         <Description>Busca música e SFX do Artlist e insere direto na timeline</Description>
         <FilePath>main.js</FilePath>
     </Plugin>

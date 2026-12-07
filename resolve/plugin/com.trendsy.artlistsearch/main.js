@@ -52,13 +52,19 @@ const page = (html) => 'data:text/html;charset=utf-8,' + encodeURIComponent(
 
 let win = null;
 
+// "Fixar no topo" é opcional e começa desligado: o painel é uma janela normal, então clicar no Resolve
+// traz o Resolve para a frente e o painel fica atrás. A escolha fica salva entre as aberturas.
+const PREFS = path.join(BASE, 'panel.json');
+function readPinned() { try { return JSON.parse(fs.readFileSync(PREFS, 'utf8')).pinned === true; } catch (e) { return false; } }
+function writePinned(v) { try { fs.mkdirSync(BASE, { recursive: true }); fs.writeFileSync(PREFS, JSON.stringify({ pinned: !!v })); } catch (e) { /* sem permissão: só não lembra */ } }
+
 async function createWindow() {
     win = new BrowserWindow({
         width: 560, height: 900, minWidth: 420, minHeight: 500,
         title: 'Busca Busca Trilhas e SFX', backgroundColor: '#141517',
         webPreferences: { contextIsolation: true, sandbox: true, nodeIntegration: false },
     });
-    win.setAlwaysOnTop(true, 'floating'); // painel fica por cima do Resolve (menu Janela → Fixar no topo)
+    if (readPinned()) win.setAlwaysOnTop(true, 'floating'); // só se o editor ligou em Janela → Fixar no topo
     win.on('close', () => app.quit());
 
     // links externos abrem no navegador, nunca dentro do painel
@@ -79,7 +85,7 @@ function buildMenu() {
         { label: 'Busca Busca Trilhas e SFX', submenu: [{ role: 'about' }, { type: 'separator' }, { role: 'quit' }] },
         { label: 'Editar', submenu: [{ role: 'undo' }, { role: 'redo' }, { type: 'separator' }, { role: 'cut' }, { role: 'copy' }, { role: 'paste' }, { role: 'selectAll' }] },
         { label: 'Janela', submenu: [
-            { label: 'Fixar no topo', type: 'checkbox', checked: true, click: (i) => win && win.setAlwaysOnTop(i.checked, 'floating') },
+            { label: 'Fixar no topo', type: 'checkbox', checked: readPinned(), click: (i) => { writePinned(i.checked); if (win) win.setAlwaysOnTop(i.checked, 'floating'); } },
             { label: 'Recarregar', accelerator: 'CmdOrCtrl+R', click: () => win && win.loadURL(URL_BASE) },
             { label: 'Abrir no navegador', click: () => shell.openExternal(URL_BASE) },
             { role: 'minimize' },
